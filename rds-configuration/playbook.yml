@@ -1,0 +1,43 @@
+---
+- name: RDS-Configuration
+  hosts: all
+  strategy: free
+  gather_facts: false
+  become_user: SYSTEM
+  become_method: runas
+  become: true
+
+  pre_tasks:
+    - name: Set at_env
+      ansible.builtin.set_fact:
+        at_env: "{{ lookup('env', 'at_env') | lower }}"
+
+    - name: Set PSRP value
+      when: psrp | default(true) | bool
+      ansible.builtin.include_vars: roles/vars/psrp.yml
+
+    - name: Set NTLM values as fallback
+      when: "'psrp' not in ansible_connection | default('')"
+      ansible.builtin.include_vars: roles/vars/ntlm.yml
+
+    - name: Ping Test
+      ansible.windows.win_ping:
+
+    - name: Check winrm status
+      ansible.windows.win_service:
+        name: WinRM
+        start_mode: delayed
+        state: started
+
+    - name: Verify WinRm connection
+      ansible.windows.win_shell: |
+        Test-WSMan
+      register: winrm_test_output
+
+    - name: Display Winrm connection status
+      ansible.builtin.debug:
+        msg: "{{ winrm_test_output.stdout }}"
+
+  roles:
+    - RDS-Configuration
+...

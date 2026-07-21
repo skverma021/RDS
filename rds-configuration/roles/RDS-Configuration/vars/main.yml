@@ -1,0 +1,11 @@
+---
+copy_script: RDS-Conf.ps1
+file_dest_path: C:\Temp\RDS-Conf.ps1
+scheduled_task_name: RDS-Configuration-Job
+scheduled_task_username: GPO_eng_svc
+scheduled_task_start_delay_minutes: 2
+scheduled_task_wait_retries: 40
+scheduled_task_wait_delay_seconds: 30
+# scheduled_task_password intentionally NOT here -- it's resolved at run time
+# from roles/RDS-Configuration/vars/RDS-secret.yml, keyed by environment.
+# See tasks/main.yml and RDS-secret.yml for the mechanism.
