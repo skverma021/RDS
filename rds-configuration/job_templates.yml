@@ -1,39 +1,26 @@
 ---
 tower_job_templates:
-  - name: RDS-Configuration
-    playbook: playbook.yml
-    description: "RDS-Configuration"
-    extra_vars:
-      psrp: true
-    job_type: run
-    ask_limit_on_launch: true
-    ask_inventory_on_launch: true
-    allow_simultaneous: true
-    ask_variables_on_launch: true
-    ask_verbosity_on_launch: true
-    ask_job_type_on_launch: true
-    ask_credential_on_launch: true
-    permissions: public
-    timeout: 13800
-    forks: 100
+ - name: RDS-Configuration
+   playbook: playbook.yml
+   description: "RDS-Configuration"
+   extra_vars:
+     psrp: true
+   job_type: run
+   ask_limit_on_launch: true
+   ask_inventory_on_launch: true
+   allow_simultaneous: true
+   ask_variables_on_launch: true
+   ask_verbosity_on_launch: true
+   ask_job_type_on_launch: true
+   ask_credential_on_launch: true
+   permissions: public
+   timeout: 13800
+   forks: 100
 
-    # `at_env` must be set as a Job Template environment variable (or survey
-    # field feeding one) with a value of dev-ent / ad-ent / qa-ent. It selects
-    # which vault-encrypted password in RDS-secret.yml gets used at run time
-    # -- see roles/RDS-Configuration/vars/RDS-secret.yml.
-    #
-    # If you'd rather not rely on a shared env var, split this into three
-    # Job Templates (one per environment), each pinned to its own inventory
-    # and its own Machine credential below.
-
-    credentials:
-      - name: DEV-ENT-GPO-SVC
-        type: Machine
-      # - name: AD-ENT-GPO-SVC
-      #   type: Machine
-      # - name: QA-ENT-GPO-SVC
-      #   type: Machine
-
-      # Recommended addition: attach a Vault-type credential here too, so
-      # Tower supplies the ansible-vault password automatically instead of
-      # anyone typing it in by hand.
+   credentials:
+     - name: RDSsecret
+       type: Vault
+     - name: ADRDSsecret
+       type: Vault
+     - name: QARDSsecret
+       type: Vault

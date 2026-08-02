@@ -1,82 +1,134 @@
 ---
-- name: Load environment-scoped secrets
-  ansible.builtin.include_vars: "{{ role_path }}/vars/RDS-secret.yml"
-
 - name: Detect system domain
-  ansible.windows.win_shell: |
+  win_shell: |
     (Get-WmiObject -Class Win32_ComputerSystem).Domain
   register: system_domain_result
   no_log: false
 
 - name: Determine environment from domain name
-  ansible.builtin.set_fact:
+  set_fact:
     detected_environment: "{{ 'ad_ent' if 'ent.wfb.bank.corp' in system_domain_result.stdout else ('qa_ent' if 'ent.wfb.bank.qa' in system_domain_result.stdout else ('dev_ent' if 'ent.wfb.bank.dev' in system_domain_result.stdout else 'unknown')) }}"
     system_domain: "{{ system_domain_result.stdout | trim }}"
   no_log: false
 
 - name: Validate detected environment
-  ansible.builtin.fail:
+  fail:
     msg: "System domain '{{ system_domain }}' does not match any known environment. Expected one of: ent.wfb.bank.corp (AD-ENT), ent.wfb.bank.qa (QA-ENT), ent.wfb.bank.dev (DEV-ENT)"
   when: detected_environment == 'unknown'
 
+# Determine which secret file to use and detect if it's vaulted
+- name: Set secret file path
+  set_fact:
+    secret_file: "{{ role_path }}/vars/{{ {'dev_ent': 'RDS-secret.yml', 'ad_ent': 'ADRDSsecret.yml', 'qa_ent': 'QARDSsecret.yml'}[detected_environment] }}"
+
+- name: Read raw secret file contents (to detect vault header)
+  set_fact:
+    raw_secret_file_content: "{{ lookup('file', secret_file) }}"
+  no_log: true
+
+- name: Detect if secret file is Ansible Vault encrypted
+  set_fact:
+    secret_file_is_encrypted: "{{ (raw_secret_file_content is search('\\$ANSIBLE_VAULT')) or (raw_secret_file_content is search('!vault')) }}"
+  no_log: true
+
+- name: Debug secret file encryption status
+  debug:
+    msg: "Loaded secret file '{{ secret_file }}' — encrypted={{ secret_file_is_encrypted }}"
+
+- name: Load environment-scoped secret
+  include_vars: "{{ secret_file }}"
+
 - name: Select environment-specific service account password
-  ansible.builtin.set_fact:
-    scheduled_task_password: "{{ lookup('vars', 'scheduled_task_password_' + detected_environment) }}"
+  set_fact:
+    scheduled_task_password: "{{ lookup('vars', {'dev_ent': 'RDSsecret', 'ad_ent': 'ADRDSsecret', 'qa_ent': 'QARDSsecret'}[detected_environment]) }}"
     task_environment: "{{ detected_environment | replace('_', '-') | upper }}"
   no_log: true
 
 - name: Copy script to server
-  ansible.windows.win_copy:
+  win_copy:
     src: "{{ copy_script }}"
     dest: "{{ file_dest_path }}"
 
 - name: Create scheduled task with provided service credential
-  ansible.windows.win_shell: |
-    $taskName = "{{ scheduled_task_name }}"
-    $scriptPath = "{{ file_dest_path }}"
-    $taskUser = "{{ scheduled_task_username }}"
-    $taskPassword = "{{ scheduled_task_password }}"
-    $startDelayMinutes = {{ scheduled_task_start_delay_minutes }}
-    $environment = "{{ task_environment }}"
-    $systemDomain = "{{ system_domain }}"
+  block:
+    - name: Register scheduled task
+      win_shell: |
+        $taskName = "{{ scheduled_task_name }}"
+        $scriptPath = "{{ file_dest_path }}"
+        $taskUser = "{{ scheduled_task_username }}"
+        $taskPassword = "{{ scheduled_task_password }}"
+        $startDelayMinutes = {{ scheduled_task_start_delay_minutes }}
+        $environment = "{{ task_environment }}"
+        $systemDomain = "{{ system_domain }}"
 
-    if ([string]::IsNullOrWhiteSpace($taskUser)) {
-      throw "scheduled_task_username is empty."
-    }
+        if ([string]::IsNullOrWhiteSpace($taskUser)) {
+          throw "scheduled_task_username is empty."
+        }
 
-    if ([string]::IsNullOrWhiteSpace($taskPassword)) {
-      throw "scheduled_task_password is empty."
-    }
+        if ([string]::IsNullOrWhiteSpace($taskPassword)) {
+          throw "scheduled_task_password is empty."
+        }
 
-    Write-Host "Detected System Domain: $systemDomain"
-    Write-Host "Environment Determined: $environment"
-    Write-Host "Creating scheduled task using $environment credentials..."
+        Write-Host "Detected System Domain: $systemDomain"
+        Write-Host "Environment Determined: $environment"
+        Write-Host "Creating scheduled task using $environment credentials..."
 
-    $taskAction = New-ScheduledTaskAction -Execute 'PowerShell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
-    $taskTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($startDelayMinutes)
-    Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -User $taskUser -Password $taskPassword -RunLevel Highest -Force | Out-Null
-    "Scheduled task '$taskName' created for user '$taskUser' (Environment: $environment) with trigger in $startDelayMinutes minute(s)."
-  register: scheduled_task_create
-  failed_when: scheduled_task_create.rc != 0
-  no_log: true
+        $taskAction = New-ScheduledTaskAction -Execute 'PowerShell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+        $taskTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes($startDelayMinutes)
+
+        try {
+          Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger $taskTrigger -User $taskUser -Password $taskPassword -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+        }
+        catch {
+          throw "Failed to register scheduled task '$taskName' for user '$taskUser': $($_.Exception.Message)"
+        }
+
+        $registeredTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if (-not $registeredTask) {
+          throw "Register-ScheduledTask reported success but task '$taskName' was not found afterward. Verify the service account '$taskUser' has 'Log on as a batch job' rights on this server and that the password is correct."
+        }
+
+        "Scheduled task '$taskName' created for user '$taskUser' (Environment: $environment) with trigger in $startDelayMinutes minute(s)."
+      register: scheduled_task_create
+      failed_when: scheduled_task_create.rc != 0
+      no_log: true
+  rescue:
+    - name: Report sanitized scheduled task creation failure
+      ansible.builtin.fail:
+        msg: >-
+          Failed to create scheduled task '{{ scheduled_task_name }}' for user
+          '{{ scheduled_task_username }}' (Environment: {{ task_environment }}).
+          Error: {{ scheduled_task_create.stderr | default('', true) | trim
+          or scheduled_task_create.stdout | default('', true) | trim
+          or scheduled_task_create.msg | default('Unknown error - re-run with -vvv for details') }}
 
 - name: Start scheduled task
-  ansible.windows.win_shell: |
+  win_shell: |
     Start-ScheduledTask -TaskName "{{ scheduled_task_name }}"
     "Scheduled task '{{ scheduled_task_name }}' started."
   register: scheduled_task_start
   failed_when: scheduled_task_start.rc != 0
 
 - name: Wait for scheduled task to complete successfully
-  ansible.windows.win_shell: |
-    $task = Get-ScheduledTask -TaskName "{{ scheduled_task_name }}"
-    $taskInfo = $task | Get-ScheduledTaskInfo
+  win_shell: |
+    try {
+      $task = Get-ScheduledTask -TaskName "{{ scheduled_task_name }}" -ErrorAction Stop
+      $taskInfo = $task | Get-ScheduledTaskInfo -ErrorAction Stop
 
-    [PSCustomObject]@{
-      State = $task.State.ToString()
-      LastTaskResult = $taskInfo.LastTaskResult
-      LastRunTime = $taskInfo.LastRunTime
-    } | ConvertTo-Json -Compress
+      [PSCustomObject]@{
+        State = $task.State.ToString()
+        LastTaskResult = $taskInfo.LastTaskResult
+        LastRunTime = $taskInfo.LastRunTime
+      } | ConvertTo-Json -Compress
+    }
+    catch {
+      [PSCustomObject]@{
+        State = "NotFound"
+        LastTaskResult = -1
+        LastRunTime = $null
+        Error = $_.Exception.Message
+      } | ConvertTo-Json -Compress
+    }
   register: product_out
   until: >-
     (
@@ -88,9 +140,10 @@
     )
   retries: "{{ scheduled_task_wait_retries }}"
   delay: "{{ scheduled_task_wait_delay_seconds }}"
+  failed_when: (product_out.stdout | from_json).State == 'NotFound'
 
 - name: Fetch final scheduled task run result
-  ansible.windows.win_shell: |
+  win_shell: |
     $task = Get-ScheduledTask -TaskName "{{ scheduled_task_name }}"
     $taskInfo = $task | Get-ScheduledTaskInfo
     [PSCustomObject]@{
@@ -104,7 +157,7 @@
   failed_when: scheduled_task_summary.rc != 0
 
 - name: Cleanup scheduled task
-  ansible.windows.win_shell: |
+  win_shell: |
     if (Get-ScheduledTask -TaskName "{{ scheduled_task_name }}" -ErrorAction SilentlyContinue) {
       Unregister-ScheduledTask -TaskName "{{ scheduled_task_name }}" -Confirm:$false
       "Scheduled task '{{ scheduled_task_name }}' removed."
@@ -116,13 +169,12 @@
   failed_when: scheduled_task_cleanup.rc != 0
 
 - name: Set log entry
-  ansible.builtin.set_fact:
+  set_fact:
     log_message: "{{ copy_script }} complete via scheduled task {{ scheduled_task_name }}"
 
 - name: Display output
-  ansible.builtin.debug:
+  debug:
     msg:
       - "{{ scheduled_task_start.stdout | default('') }}"
       - "{{ scheduled_task_summary.stdout | default('') }}"
       - "{{ scheduled_task_cleanup.stdout | default('') }}"
-...

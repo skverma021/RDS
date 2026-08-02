@@ -3,40 +3,57 @@
   hosts: all
   strategy: free
   gather_facts: false
+  collections:
+    - ansible.windows
   become_user: SYSTEM
   become_method: runas
   become: true
 
   pre_tasks:
-    - name: Set at_env
-      ansible.builtin.set_fact:
-        at_env: "{{ lookup('env', 'at_env') | lower }}"
-
     - name: Set PSRP value
-      when: psrp | default(true) | bool
       ansible.builtin.include_vars: roles/vars/psrp.yml
+      when: psrp | default(true) | bool
 
     - name: Set NTLM values as fallback
-      when: "'psrp' not in ansible_connection | default('')"
       ansible.builtin.include_vars: roles/vars/ntlm.yml
+      when: "'psrp' not in ansible_connection | default('')"
 
-    - name: Ping Test
-      ansible.windows.win_ping:
+    - name: Normalize Windows connection credential aliases
+      ansible.builtin.set_fact:
+        effective_ansible_user: >-
+          {{
+            ansible_user
+            | default(ansible_winrm_user, true)
+            | default(ansible_psrp_user, true)
+            | default(ansible_ssh_user, true)
+            | default('')
+            | trim
+          }}
+        effective_ansible_password: >-
+          {{
+            ansible_password
+            | default(ansible_winrm_pass, true)
+            | default(ansible_winrm_password, true)
+            | default(ansible_psrp_pass, true)
+            | default(ansible_psrp_password, true)
+            | default(ansible_ssh_pass, true)
+            | default(ansible_ssh_password, true)
+            | default('')
+            | trim
+          }}
+      no_log: true
 
-    - name: Check winrm status
-      ansible.windows.win_service:
-        name: WinRM
-        start_mode: delayed
-        state: started
-
-    - name: Verify WinRm connection
-      ansible.windows.win_shell: |
-        Test-WSMan
-      register: winrm_test_output
-
-    - name: Display Winrm connection status
-      ansible.builtin.debug:
-        msg: "{{ winrm_test_output.stdout }}"
+    - name: Validate Windows connection credentials are present
+      ansible.builtin.assert:
+        that:
+          - (effective_ansible_user | length) > 0
+          - (effective_ansible_password | length) > 0
+        fail_msg: >-
+          Missing Windows connection credentials in all supported variables
+          (ansible_user/ansible_password, ansible_winrm_user/
+          ansible_winrm_pass/ansible_winrm_password, ansible_psrp_user/
+          ansible_psrp_pass/ansible_psrp_password). Attach/select one
+          Machine credential at launch for this host and retry.
 
   roles:
     - RDS-Configuration

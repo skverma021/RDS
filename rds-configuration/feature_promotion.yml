@@ -1,4 +1,4 @@
 ---
 # Set promote_features: [] before feature branch is merged to develop branch.
-promote_features: []
+promote_features: [S-RDS]
 ...
