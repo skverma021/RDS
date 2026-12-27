@@ -1,0 +1,91 @@
+---
+tower_job_templates:
+  - name: Windows Patch Uninstall QA-ENT
+    playbook: playbook.yml
+    description: "Inventory installed Windows updates or uninstall selected patches - QA-ENT"
+    extra_vars:
+      inventory_group: qaent
+      psrp: true
+      patch_action: uninstall
+      patch_uninstall_mode: kb
+      patch_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: false
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_QA
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  - name: Windows Patch Uninstall AD-ENT
+    playbook: playbook.yml
+    description: "Inventory installed Windows updates or uninstall selected patches - AD-ENT"
+    extra_vars:
+      inventory_group: adent
+      psrp: true
+      patch_action: uninstall
+      patch_uninstall_mode: kb
+      patch_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: false
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_AD_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  - name: Windows Patch Uninstall DEV-ENT
+    playbook: playbook.yml
+    description: "Inventory installed Windows updates or uninstall selected patches - DEV-ENT"
+    extra_vars:
+      inventory_group: devent
+      psrp: true
+      patch_action: uninstall
+      patch_uninstall_mode: kb
+      patch_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: false
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: PDAFANSIBLE_AAP
+        type: Vault
+      - name: ctm_vault_udare
+        type: Vault
+      - name: IMP_WINDOWS_ADM_DEV_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC_AAP
+        type: ADENT
+...

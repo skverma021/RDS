@@ -1,0 +1,66 @@
+---
+- name: Normalize patch selection and initialize per-host results
+  ansible.builtin.set_fact:
+    _patch_kb_list: "{{ (patch_kbs if (patch_kbs is iterable and patch_kbs is not string) else (patch_kbs | string).split(',')) | map('trim') | reject('equalto', '') | map('upper') | map('regex_replace', '^KB', '') | map('regex_replace', '^', 'KB') | unique | list }}"
+    _patch_job_id: "{{ awx_job_id | default(tower_job_id | default('CLI')) }}"
+    patch_result:
+      host: "{{ inventory_hostname }}"
+      os: Pending
+      action: "{{ patch_action }}"
+      ticket: "{{ patch_change_ticket | default('') | upper | trim }}"
+      status: IN_PROGRESS
+      changed: false
+      reboot_required: false
+      reboot_performed: false
+      updates: []
+      message: ""
+      job_id: "{{ awx_job_id | default(tower_job_id | default('CLI')) }}"
+  become: false
+
+- name: Validate patch selection on each target
+  ansible.builtin.assert:
+    that:
+      - patch_action in ['inventory', 'uninstall']
+      - patch_uninstall_mode in ['kb', 'date']
+      - patch_action != 'uninstall' or patch_uninstall_mode != 'kb' or (_patch_kb_list | length > 0)
+      - patch_action != 'uninstall' or patch_uninstall_mode != 'kb' or (_patch_kb_list | select('match', '^KB[0-9]+$') | list | length == _patch_kb_list | length)
+      - patch_action != 'uninstall' or patch_uninstall_mode != 'date' or (patch_install_date is match('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+    fail_msg: "Invalid patch selection. Supply KB numbers or a valid YYYY-MM-DD install date."
+  become: false
+
+- name: Run patch inventory or uninstall workflow
+  block:
+    - name: Run Windows pre-flight checks and collect installed updates
+      ansible.builtin.include_tasks: precheck.yml
+
+    - name: Inventory installed updates or uninstall selected updates
+      ansible.builtin.include_tasks: uninstall.yml
+
+    - name: Write patch operation audit event
+      ansible.builtin.include_tasks: eventlog.yml
+      when: patch_action == 'uninstall'
+
+  rescue:
+    - name: Capture patch operation failure
+      ansible.builtin.set_fact:
+        _patch_error_msg: >-
+          {{ ansible_failed_result.msg
+             | default(ansible_failed_result.stderr
+             | default(ansible_failed_result.stdout
+             | default('Unknown patch operation error'))) }}
+        _patch_failed_task: "{{ ansible_failed_task.name | default('Unknown task') }}"
+      become: false
+
+    - name: Mark patch operation as failed
+      ansible.builtin.set_fact:
+        patch_result: "{{ patch_result | combine({
+          'status': 'FAILED',
+          'event_id': patch_event_id_failure,
+          'message': _patch_failed_task ~ ' -> ' ~ (_patch_error_msg | string | replace('\n', ' ') | truncate(500))
+        }) }}"
+      become: false
+
+    - name: Write patch failure audit event
+      ansible.builtin.include_tasks: eventlog.yml
+      when: patch_action == 'uninstall'
+...

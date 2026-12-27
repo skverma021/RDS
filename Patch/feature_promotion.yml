@@ -1,0 +1,4 @@
+---
+# Set promote_features: [] before the patch uninstall branch is promoted.
+promote_features: []
+...

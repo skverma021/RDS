@@ -1,0 +1,39 @@
+---
+- name: Write patch audit event and local log entry
+  ansible.windows.win_powershell:
+    parameters:
+      EventLogName: "{{ patch_event_log_name }}"
+      EventSource: "{{ patch_event_source }}"
+      EventId: "{{ patch_result.event_id | default(patch_event_id_failure) | int }}"
+      EventType: "{{ patch_result.event_type | default('Error') }}"
+      LogDirectory: "{{ patch_log_dir }}"
+      LogFile: "{{ patch_log_file }}"
+      Message: >-
+        Patch operation {{ patch_result.status }} on {{ inventory_hostname }}.
+        Job ID: {{ _patch_job_id }}.
+        Ticket: {{ patch_result.ticket | default('N/A') }}.
+        Reboot required: {{ patch_result.reboot_required | default(false) }}.
+        Reboot performed: {{ patch_result.reboot_performed | default(false) }}.
+        Details: {{ patch_result.message | default('No details available.') }}.
+        Updates: {{ patch_result.updates | default([]) | to_json }}.
+    script: |
+      param(
+        [string]$EventLogName,
+        [string]$EventSource,
+        [int]$EventId,
+        [string]$EventType,
+        [string]$LogDirectory,
+        [string]$LogFile,
+        [string]$Message
+      )
+      $ErrorActionPreference = 'Stop'
+      if (-not [System.Diagnostics.EventLog]::SourceExists($EventSource)) {
+        New-EventLog -LogName $EventLogName -Source $EventSource -ErrorAction Stop
+      }
+      Write-EventLog -LogName $EventLogName -Source $EventSource -EventId $EventId -EntryType $EventType -Message $Message -ErrorAction Stop
+      New-Item -Path $LogDirectory -ItemType Directory -Force -ErrorAction Stop | Out-Null
+      Add-Content -Path $LogFile -Value ("[{0}] EventId={1} {2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $EventId, $Message) -Encoding UTF8 -ErrorAction Stop
+      $Ansible.Changed = $true
+  register: _patch_event_log
+  changed_when: _patch_event_log.changed | default(false)
+...

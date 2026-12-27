@@ -1,0 +1,31 @@
+---
+patch_action: uninstall
+patch_uninstall_mode: kb
+patch_kbs: []
+patch_install_date: ""
+patch_batch_size: "100%"
+
+patch_auto_reboot: false
+patch_reboot_timeout: 1800
+patch_ignore_pending_reboot: false
+
+patch_snow_validation_enabled: true
+patch_snow_instance_url: "{{ lookup('env', 'SNOW_INSTANCE_URL') }}"
+patch_snow_blocked_states:
+  - draft
+  - closed
+  - resolved
+  - canceled
+patch_snow_validate_certs: true
+patch_snow_timeout: 30
+
+patch_event_log_name: Application
+patch_event_source: Patch-Uninstallation
+patch_event_id_success: 7301
+patch_event_id_inventory: 7302
+patch_event_id_reboot_pending: 7303
+patch_event_id_failure: 7304
+patch_event_id_not_found: 7305
+patch_log_dir: 'C:\IPE\Logs'
+patch_log_file: 'C:\IPE\Logs\Patch_Uninstall.log'
+...

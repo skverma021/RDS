@@ -1,0 +1,382 @@
+---
+- name: Publish read-only installed update inventory
+  ansible.builtin.set_fact:
+    patch_result: "{{ patch_result | combine({
+      'status': 'INVENTORY',
+      'updates': _patch_inventory.updates,
+      'message': 'Read-only installed update inventory completed.'
+    }) }}"
+  when: patch_action == 'inventory'
+  become: false
+
+- name: Set no-match result when no requested updates are installed
+  ansible.builtin.set_fact:
+    patch_result: "{{ patch_result | combine({
+      'status': 'NOT_FOUND',
+      'event_id': patch_event_id_not_found,
+      'event_type': 'Warning',
+      'updates': _patch_inventory.not_found,
+      'message': 'No installed update matched the selected criteria.'
+    }) }}"
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.targets | length == 0
+  become: false
+
+- name: Uninstall each selected Windows update with WUSA and DISM fallback
+  ansible.windows.win_powershell:
+    parameters:
+      PatchKb: "{{ item.kb }}"
+      PatchDescription: "{{ item.description }}"
+      PatchInstalledOn: "{{ item.installed_on }}"
+    script: |
+      param(
+        [Parameter(Mandatory = $true)][string]$PatchKb,
+        [Parameter(Mandatory = $true)][string]$PatchDescription,
+        [Parameter(Mandatory = $false)][string]$PatchInstalledOn
+      )
+      $ErrorActionPreference = 'Stop'
+      $kb = $PatchKb.ToUpperInvariant()
+      $kbNumber = $kb -replace '^KB', ''
+      $before = Get-HotFix -Id $kb -ErrorAction SilentlyContinue
+      if ($null -eq $before) {
+        $Ansible.Result = [ordered]@{
+          kb = $kb
+          description = $PatchDescription
+          installed_on = $PatchInstalledOn
+          status = 'ALREADY_ABSENT'
+          method = ''
+          reboot_required = $false
+          error = 'Update was removed after inventory and before uninstall.'
+        }
+        $Ansible.Changed = $false
+        return
+      }
+
+      $errors = [System.Collections.Generic.List[string]]::new()
+      $wusaPath = Join-Path $env:SystemRoot 'System32\wusa.exe'
+      $wusaExitCode = $null
+      try {
+        $wusaOutput = @(& $wusaPath /uninstall "/kb:$kbNumber" /quiet /norestart 2>&1)
+        $wusaExitCode = $LASTEXITCODE
+      }
+      catch {
+        $errors.Add("WUSA launch failed: $($_.Exception.Message)")
+      }
+
+      $stillInstalled = $null -ne (Get-HotFix -Id $kb -ErrorAction SilentlyContinue)
+      if (-not $stillInstalled) {
+        $requiresReboot = ($wusaExitCode -eq 3010)
+        $Ansible.Result = [ordered]@{
+          kb = $kb
+          description = $PatchDescription
+          installed_on = $PatchInstalledOn
+          status = $(if ($requiresReboot) { 'SUCCESS_REBOOT_REQUIRED' } else { 'SUCCESS' })
+          method = 'WUSA'
+          reboot_required = $requiresReboot
+          error = ''
+        }
+        $Ansible.Changed = $true
+        return
+      }
+
+      if ($wusaExitCode -eq 3010) {
+        $Ansible.Result = [ordered]@{
+          kb = $kb
+          description = $PatchDescription
+          installed_on = $PatchInstalledOn
+          status = 'SUCCESS_REBOOT_REQUIRED'
+          method = 'WUSA'
+          reboot_required = $true
+          error = ''
+        }
+        $Ansible.Changed = $true
+        return
+      }
+      if ($null -ne $wusaExitCode) {
+        $wusaDetails = ($wusaOutput | ForEach-Object { [string]$_ }) -join ' '
+        $errors.Add("WUSA returned exit code $wusaExitCode; the KB is still installed. $wusaDetails")
+      }
+
+      $dismAvailable = $null -ne (Get-Command Get-WindowsPackage -ErrorAction SilentlyContinue)
+      $matchingPackages = @()
+      if ($dismAvailable) {
+        try {
+          Import-Module Dism -ErrorAction Stop
+          $installedPackages = @(Get-WindowsPackage -Online -ErrorAction Stop | Where-Object { $_.PackageState -eq 'Installed' })
+          $matchingPackages = @(
+            $installedPackages |
+              Where-Object { $_.PackageName -match [regex]::Escape($kb) } |
+              Sort-Object -Property @{
+                Expression = {
+                  if ($_.PackageName -match 'Package_for_RollupFix') { 0 }
+                  elseif ($_.PackageName -match 'Package_for_LCU') { 1 }
+                  elseif ($_.PackageName -match 'Package_for_KB') { 2 }
+                  elseif ($_.PackageName -match 'ServicingStack') { 6 }
+                  else { 5 }
+                }
+              }, @{ Expression = { $_.InstallTime }; Descending = $true }
+          )
+        }
+        catch {
+          $errors.Add("DISM package discovery failed: $($_.Exception.Message)")
+          $dismAvailable = $false
+        }
+
+        if ($dismAvailable -and $matchingPackages.Count -eq 0 -and $PatchInstalledOn) {
+          $fixDate = ([datetime]::Parse($PatchInstalledOn)).Date
+          $matchingPackages = @(
+            $installedPackages |
+              Where-Object {
+                $packageDate = $null
+                if ($_.InstallTime) {
+                  try { $packageDate = ([datetime]$_.InstallTime).Date } catch { $packageDate = $null }
+                }
+                $packageDate -eq $fixDate -and (
+                  $_.PackageName -match 'Package_for_' -or
+                  $_.PackageName -match 'KB[0-9]{6,8}' -or
+                  [string]$_.ReleaseType -match 'Security Update|Update|Hotfix|LCU|Cumulative'
+                )
+              } |
+              Sort-Object -Property @{
+                Expression = {
+                  if ($_.PackageName -match 'Package_for_RollupFix') { 0 }
+                  elseif ($_.PackageName -match 'Package_for_LCU') { 1 }
+                  elseif ($_.PackageName -match 'Package_for_KB') { 2 }
+                  elseif ([string]$_.ReleaseType -match 'Cumulative|Security Update') { 3 }
+                  elseif ([string]$_.ReleaseType -match 'Update|Hotfix|LCU') { 4 }
+                  else { 5 }
+                }
+              }, @{ Expression = { $_.InstallTime }; Descending = $true }
+          )
+        }
+      }
+
+      if (-not $dismAvailable) {
+        $errors.Add('DISM PowerShell package commands are unavailable; fallback could not run.')
+      }
+      elseif ($matchingPackages.Count -eq 0) {
+        $errors.Add('No DISM package matched the KB or its install date.')
+      }
+      else {
+        $package = $matchingPackages | Select-Object -First 1
+        if ($package.PackageName -match 'ServicingStack') {
+          $Ansible.Result = [ordered]@{
+            kb = $kb
+            description = $PatchDescription
+            installed_on = $PatchInstalledOn
+            status = 'SKIPPED'
+            method = 'DISM'
+            reboot_required = $false
+            error = 'Servicing Stack packages are not removed automatically.'
+          }
+          $Ansible.Changed = $false
+          return
+        }
+
+        $dismPath = Join-Path $env:SystemRoot 'System32\dism.exe'
+        $dismOutput = @(& $dismPath /Online /Remove-Package "/PackageName:$($package.PackageName)" /Quiet /NoRestart 2>&1)
+        $dismExitCode = $LASTEXITCODE
+        $stillInstalled = $null -ne (Get-HotFix -Id $kb -ErrorAction SilentlyContinue)
+        if (-not $stillInstalled) {
+          $requiresReboot = ($dismExitCode -eq 3010)
+          $Ansible.Result = [ordered]@{
+            kb = $kb
+            description = $PatchDescription
+            installed_on = $PatchInstalledOn
+            status = $(if ($requiresReboot) { 'SUCCESS_REBOOT_REQUIRED' } else { 'SUCCESS' })
+            method = 'DISM'
+            reboot_required = $requiresReboot
+            error = $(if ($errors.Count -gt 0) { 'WUSA fallback used. ' + ($errors -join ' ') } else { '' })
+          }
+          $Ansible.Changed = $true
+          return
+        }
+        if ($dismExitCode -eq 3010) {
+          $Ansible.Result = [ordered]@{
+            kb = $kb
+            description = $PatchDescription
+            installed_on = $PatchInstalledOn
+            status = 'SUCCESS_REBOOT_REQUIRED'
+            method = 'DISM'
+            reboot_required = $true
+            error = $(if ($errors.Count -gt 0) { 'WUSA fallback used. ' + ($errors -join ' ') } else { '' })
+          }
+          $Ansible.Changed = $true
+          return
+        }
+        $dismDetails = ($dismOutput | ForEach-Object { [string]$_ }) -join ' '
+        $errors.Add("DISM returned exit code $dismExitCode; the KB is still installed. $dismDetails")
+      }
+
+      $Ansible.Result = [ordered]@{
+        kb = $kb
+        description = $PatchDescription
+        installed_on = $PatchInstalledOn
+        status = 'FAILED'
+        method = 'WUSA/DISM'
+        reboot_required = $false
+        error = $errors -join ' '
+      }
+      $Ansible.Changed = $false
+  loop: "{{ _patch_inventory.targets }}"
+  loop_control:
+    label: "{{ item.kb }}"
+  register: _patch_uninstall_runs
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.targets | length > 0
+
+- name: Combine per-update uninstall outcomes
+  ansible.builtin.set_fact:
+    _patch_update_results: >-
+      {{ (_patch_uninstall_runs.results | default([])
+          | map(attribute='result')
+          | list)
+         + (_patch_inventory.not_found | default([])) }}
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.targets | length > 0
+  become: false
+
+- name: Set whether an update uninstall requires a reboot
+  ansible.builtin.set_fact:
+    _patch_reboot_required: "{{ _patch_update_results | selectattr('reboot_required', 'defined') | selectattr('reboot_required', 'equalto', true) | list | length > 0 }}"
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.targets | length > 0
+  become: false
+
+- name: Reboot after patch removal when explicitly enabled
+  ansible.windows.win_reboot:
+    msg: "Patch uninstall requested a reboot (Job {{ _patch_job_id }})."
+    reboot_timeout: "{{ patch_reboot_timeout | int }}"
+  register: _patch_reboot
+  when:
+    - patch_action == 'uninstall'
+    - _patch_reboot_required | default(false) | bool
+    - patch_auto_reboot | bool
+
+- name: Verify selected updates are absent after the requested reboot
+  ansible.windows.win_powershell:
+    parameters:
+      PatchKbs: "{{ _patch_update_results | selectattr('status', 'in', ['SUCCESS', 'SUCCESS_REBOOT_REQUIRED']) | map(attribute='kb') | list }}"
+    script: |
+      param([string[]]$PatchKbs)
+      $ErrorActionPreference = 'Stop'
+      $stillInstalled = @(
+        foreach ($kb in $PatchKbs) {
+          if (Get-HotFix -Id $kb -ErrorAction SilentlyContinue) { $kb }
+        }
+      )
+      $Ansible.Result = @{ still_installed = @($stillInstalled) }
+      $Ansible.Changed = $false
+  register: _patch_post_reboot_verify
+  when:
+    - patch_action == 'uninstall'
+    - _patch_reboot_required | default(false) | bool
+    - patch_auto_reboot | bool
+
+- name: Initialize reboot-verified update results
+  ansible.builtin.set_fact:
+    _patch_verified_updates: []
+  when:
+    - patch_action == 'uninstall'
+    - _patch_reboot_required | default(false) | bool
+    - patch_auto_reboot | bool
+  become: false
+
+- name: Finalize per-update status after reboot verification
+  ansible.builtin.set_fact:
+    _patch_verified_updates: "{{ _patch_verified_updates + [
+      (item | combine({
+        'status': 'FAILED',
+        'reboot_required': false,
+        'error': 'KB remains installed after the requested reboot.'
+      }))
+      if (item.status == 'SUCCESS_REBOOT_REQUIRED' and item.kb in _patch_post_reboot_verify.result.still_installed)
+      else (
+        item | combine({'status': 'SUCCESS', 'reboot_required': false})
+        if item.status == 'SUCCESS_REBOOT_REQUIRED'
+        else item
+      )
+    ] }}"
+  loop: "{{ _patch_update_results }}"
+  loop_control:
+    label: "{{ item.kb | default('N/A') }}"
+  when:
+    - patch_action == 'uninstall'
+    - _patch_reboot_required | default(false) | bool
+    - patch_auto_reboot | bool
+  become: false
+
+- name: Replace update results with reboot-verified outcomes
+  ansible.builtin.set_fact:
+    _patch_update_results: "{{ _patch_verified_updates }}"
+  when:
+    - patch_action == 'uninstall'
+    - _patch_reboot_required | default(false) | bool
+    - patch_auto_reboot | bool
+  become: false
+
+- name: Finalize per-host patch result
+  ansible.builtin.set_fact:
+    patch_result: "{{ patch_result | combine({
+      'status': (
+        'FAILED'
+        if (_patch_update_results | selectattr('status', 'equalto', 'FAILED') | list | length > 0)
+        else (
+          'NOT_FOUND'
+          if (_patch_update_results | length > 0 and _patch_update_results | selectattr('status', 'equalto', 'NOT_FOUND') | list | length == _patch_update_results | length)
+          else (
+            'SUCCESS_REBOOT_REQUIRED'
+            if (_patch_update_results | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length > 0)
+            else (
+              'PARTIAL_SUCCESS'
+              if (_patch_update_results | selectattr('status', 'equalto', 'SKIPPED') | list | length > 0 or _patch_update_results | selectattr('status', 'equalto', 'NOT_FOUND') | list | length > 0)
+              else 'SUCCESS'
+            )
+          )
+        )
+      ),
+      'changed': (_patch_uninstall_runs.results | default([]) | selectattr('changed', 'equalto', true) | list | length > 0),
+      'reboot_required': (_patch_update_results | selectattr('reboot_required', 'defined') | selectattr('reboot_required', 'equalto', true) | list | length > 0),
+      'reboot_performed': (_patch_reboot is defined and _patch_reboot is changed),
+      'updates': _patch_update_results,
+      'event_id': (
+        patch_event_id_failure
+        if (_patch_update_results | selectattr('status', 'equalto', 'FAILED') | list | length > 0)
+        else (
+          patch_event_id_reboot_pending
+          if (_patch_update_results | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length > 0)
+          else patch_event_id_success
+        )
+      ),
+      'event_type': (
+        'Error'
+        if (_patch_update_results | selectattr('status', 'equalto', 'FAILED') | list | length > 0)
+        else (
+          'Warning'
+          if (_patch_update_results | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length > 0 or _patch_update_results | selectattr('status', 'equalto', 'SKIPPED') | list | length > 0)
+          else 'Information'
+        )
+      ),
+      'message': (
+        'One or more updates failed. Review per-update errors.'
+        if (_patch_update_results | selectattr('status', 'equalto', 'FAILED') | list | length > 0)
+        else (
+          'One or more updates require a reboot to complete removal.'
+          if (_patch_update_results | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length > 0)
+          else (
+            'One or more updates were not removed (not found or servicing stack package skipped).'
+            if (_patch_update_results | selectattr('status', 'in', ['NOT_FOUND', 'SKIPPED']) | list | length > 0)
+            else 'Selected updates were removed and verified.'
+          )
+        )
+      )
+    }) }}"
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.targets | length > 0
+  become: false
+...

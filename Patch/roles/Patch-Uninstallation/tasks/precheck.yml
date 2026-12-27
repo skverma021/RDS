@@ -1,0 +1,110 @@
+---
+- name: Detect Windows Server, reboot state, hotfixes, and uninstall targets
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+      $isServer = ($os.ProductType -ne 1) -or ($os.Caption -match 'Server')
+      $pendingReboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+                       (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+      $pendingRename = Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction SilentlyContinue
+      $pendingReboot = $pendingReboot -or ($null -ne $pendingRename)
+
+      $hotfixes = @(Get-HotFix -ErrorAction Stop | Sort-Object InstalledOn, HotFixID)
+      $updates = @(
+        foreach ($fix in $hotfixes) {
+          $installedOn = ''
+          if ($fix.InstalledOn) {
+            $installedOn = ([datetime]$fix.InstalledOn).ToString('yyyy-MM-dd HH:mm:ss')
+          }
+          [ordered]@{
+            kb = [string]$fix.HotFixID
+            description = [string]$fix.Description
+            installed_on = $installedOn
+            installed_by = [string]$fix.InstalledBy
+          }
+        }
+      )
+
+      $requestedKbs = @($env:PATCH_KBS | ConvertFrom-Json)
+      $targets = @()
+      $notFound = @()
+      if ($env:PATCH_ACTION -eq 'uninstall') {
+        if ($env:PATCH_MODE -eq 'kb') {
+          foreach ($requestedKb in $requestedKbs) {
+            $fix = $hotfixes | Where-Object { ([string]$_.HotFixID).ToUpperInvariant() -eq ([string]$requestedKb).ToUpperInvariant() } | Select-Object -First 1
+            if ($null -eq $fix) {
+              $notFound += [ordered]@{ kb = [string]$requestedKb; status = 'NOT_FOUND'; method = ''; error = 'Update is not installed.' }
+              continue
+            }
+            $installedOn = ''
+            if ($fix.InstalledOn) {
+              $installedOn = ([datetime]$fix.InstalledOn).ToString('yyyy-MM-dd HH:mm:ss')
+            }
+            $targets += [ordered]@{
+              kb = [string]$fix.HotFixID
+              description = [string]$fix.Description
+              installed_on = $installedOn
+            }
+          }
+        }
+        else {
+          $selectedDate = [datetime]::ParseExact($env:PATCH_INSTALL_DATE, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+          foreach ($fix in $hotfixes) {
+            if ($fix.InstalledOn -and ([datetime]$fix.InstalledOn).Date -eq $selectedDate.Date) {
+              $targets += [ordered]@{
+                kb = [string]$fix.HotFixID
+                description = [string]$fix.Description
+                installed_on = ([datetime]$fix.InstalledOn).ToString('yyyy-MM-dd HH:mm:ss')
+              }
+            }
+          }
+          if ($targets.Count -eq 0) {
+            $notFound += [ordered]@{ kb = ''; status = 'NOT_FOUND'; method = ''; error = "No installed updates match $env:PATCH_INSTALL_DATE." }
+          }
+        }
+      }
+
+      $result = [ordered]@{
+        os_caption = [string]$os.Caption
+        os_version = [string]$os.Version
+        is_windows_server = [bool]$isServer
+        reboot_pending = [bool]$pendingReboot
+        updates = @($updates)
+        targets = @($targets)
+        not_found = @($notFound)
+      }
+      $Ansible.Result = $result
+      $Ansible.Changed = $false
+  environment:
+    PATCH_ACTION: "{{ patch_action }}"
+    PATCH_MODE: "{{ patch_uninstall_mode }}"
+    PATCH_KBS: "{{ _patch_kb_list | to_json }}"
+    PATCH_INSTALL_DATE: "{{ patch_install_date }}"
+  register: _patch_precheck
+  changed_when: false
+
+- name: Record detected operating system
+  ansible.builtin.set_fact:
+    _patch_inventory: "{{ _patch_precheck.result }}"
+    patch_result: "{{ patch_result | combine({'os': _patch_precheck.result.os_caption | default('Unknown')}) }}"
+  become: false
+
+- name: Verify target is Windows Server
+  ansible.builtin.assert:
+    that:
+      - _patch_inventory.is_windows_server | bool
+    fail_msg: "Target host is '{{ _patch_inventory.os_caption }}', not Windows Server. Patch operation aborted."
+  become: false
+
+- name: Stop if a reboot was pending before uninstall
+  ansible.builtin.fail:
+    msg: >-
+      {{ inventory_hostname }} already has a pending reboot. Reboot it before
+      uninstalling patches, or explicitly set patch_ignore_pending_reboot=true.
+  when:
+    - patch_action == 'uninstall'
+    - _patch_inventory.reboot_pending | bool
+    - not (patch_ignore_pending_reboot | bool)
+  become: false
+...
