@@ -1,0 +1,106 @@
+---
+- name: Install and configure OpenSSH Server on Windows Server
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: linear
+  gather_facts: false
+  ignore_unreachable: true
+  serial: "{{ openssh_batch_size | default('100%') }}"
+  become: true
+  become_method: runas
+  become_user: SYSTEM
+
+  pre_tasks:
+    - name: Load PSRP connection variables
+      ansible.builtin.include_vars: roles/vars/psrp.yml
+      when: psrp | default(true) | bool
+      become: false
+
+    - name: Load NTLM WinRM connection variables
+      ansible.builtin.include_vars: roles/vars/ntlm.yml
+      when: "'psrp' not in (ansible_connection | default(''))"
+      become: false
+
+    - name: Verify WinRM connectivity
+      ansible.windows.win_ping:
+
+    - name: Ensure WinRM service is running
+      ansible.windows.win_service:
+        name: WinRM
+        start_mode: delayed
+        state: started
+
+  roles:
+    - role: OpenSSH-Server
+
+  post_tasks:
+    - name: Aggregate OpenSSH results from all targeted servers
+      ansible.builtin.set_fact:
+        openssh_dashboard_map: "{{ openssh_dashboard_map | default({}) | combine({
+          item: hostvars[item].openssh_result | default({
+            'host': item,
+            'os': 'Unreachable',
+            'status': 'UNREACHABLE',
+            'changed': false,
+            'reboot_required': false,
+            'reboot_performed': false,
+            'event_id': 'N/A',
+            'message': 'Host unreachable over PSRP/WinRM or failed pre-tasks',
+            'job_id': awx_job_id | default(tower_job_id | default('CLI'))
+          })
+        }) }}"
+      loop: "{{ ansible_play_hosts_all }}"
+      run_once: true
+      become: false
+
+    - name: Calculate OpenSSH dashboard counts
+      ansible.builtin.set_fact:
+        openssh_dashboard_counts:
+          total: "{{ openssh_dashboard_map | length }}"
+          success: "{{ openssh_dashboard_map.values() | selectattr('status', 'equalto', 'SUCCESS') | list | length }}"
+          already_compliant: "{{ openssh_dashboard_map.values() | selectattr('status', 'equalto', 'ALREADY_COMPLIANT') | list | length }}"
+          reboot_pending: "{{ openssh_dashboard_map.values() | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length }}"
+          failed: "{{ openssh_dashboard_map.values() | selectattr('status', 'equalto', 'FAILED') | list | length }}"
+          unreachable: "{{ openssh_dashboard_map.values() | selectattr('status', 'equalto', 'UNREACHABLE') | list | length }}"
+      run_once: true
+      become: false
+
+    - name: Display consolidated OpenSSH Server dashboard
+      ansible.builtin.debug:
+        msg: |-
+          ========================================================================================================
+          OPENSSH SERVER DASHBOARD | Job ID: {{ awx_job_id | default(tower_job_id | default('CLI')) }}
+          ========================================================================================================
+          TOTAL: {{ openssh_dashboard_counts.total }} | SUCCESS: {{ openssh_dashboard_counts.success }} | ALREADY_COMPLIANT: {{ openssh_dashboard_counts.already_compliant }} | REBOOT_PENDING: {{ openssh_dashboard_counts.reboot_pending }} | FAILED: {{ openssh_dashboard_counts.failed }} | UNREACHABLE: {{ openssh_dashboard_counts.unreachable }}
+          --------------------------------------------------------------------------------------------------------
+          {% for h, r in openssh_dashboard_map.items() %}
+          Host      : {{ h }}
+            OS      : {{ r.os }}
+            Status  : {{ r.status }} (Event ID: {{ r.event_id }})
+            Reboot  : Required={{ r.reboot_required }} | Performed={{ r.reboot_performed }}
+            Details : {{ r.message }}
+          --------------------------------------------------------------------------------------------------------
+          {% endfor %}
+          ========================================================================================================
+      run_once: true
+      become: false
+
+    - name: Publish structured OpenSSH results to AAP/AWX Job Artifacts
+      ansible.builtin.set_stats:
+        data:
+          openssh_dashboard_summary: "{{ openssh_dashboard_map }}"
+          openssh_dashboard_counts: "{{ openssh_dashboard_counts }}"
+        per_host: false
+        aggregate: true
+      run_once: true
+      become: false
+
+    - name: Fail hosts with failed OpenSSH operations
+      ansible.builtin.fail:
+        msg: >-
+          OpenSSH Server operation failed on {{ inventory_hostname }}
+          (Event ID {{ openssh_result.event_id }}): {{ openssh_result.message }}
+      when:
+        - openssh_result is defined
+        - openssh_result.status == 'FAILED'
+      become: false
+...

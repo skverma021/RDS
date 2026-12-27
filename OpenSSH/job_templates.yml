@@ -1,0 +1,85 @@
+---
+tower_job_templates:
+  - name: OpenSSH Server QA-ENT
+    playbook: playbook.yml
+    description: "Install and enable offline-capable OpenSSH Server on Windows Server 2019/2022/2025 - QA-ENT"
+    extra_vars:
+      inventory_group: qaent
+      psrp: true
+      openssh_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_QA
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  - name: OpenSSH Server AD-ENT
+    playbook: playbook.yml
+    description: "Install and enable offline-capable OpenSSH Server on Windows Server 2019/2022/2025 - AD-ENT"
+    extra_vars:
+      inventory_group: adent
+      psrp: true
+      openssh_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_AD_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  - name: OpenSSH Server DEV-ENT
+    playbook: playbook.yml
+    description: "Install and enable offline-capable OpenSSH Server on Windows Server 2019/2022/2025 - DEV-ENT"
+    extra_vars:
+      inventory_group: devent
+      psrp: true
+      openssh_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: PDAFANSIBLE_AAP
+        type: Vault
+      - name: ctm_vault_udare
+        type: Vault
+      - name: IMP_WINDOWS_ADM_DEV_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC_AAP
+        type: ADENT
+...

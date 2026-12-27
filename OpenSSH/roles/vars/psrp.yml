@@ -1,0 +1,12 @@
+---
+ansible_connection: psrp
+ansible_port: 5985
+ansible_psrp_cert_validation: ignore
+ansible_psrp_connection_timeout: 3600
+ansible_psrp_operation_timeout: 3600
+ansible_psrp_read_timeout: 3900
+ansible_pipelining: true
+ansible_psrp_auth: ntlm
+ansible_psrp_reconnection_backoff: 5
+ansible_psrp_reconnection_retries: 10
+...

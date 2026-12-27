@@ -1,0 +1,31 @@
+---
+- name: Write OpenSSH operation event and append local audit log
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $logName = $env:OPENSSH_EVENT_LOG_NAME
+    $sourceName = $env:OPENSSH_EVENT_SOURCE
+    $eventId = [int]$env:OPENSSH_EVENT_ID
+    $entryType = $env:OPENSSH_EVENT_TYPE
+    $message = $env:OPENSSH_EVENT_MESSAGE
+    $logDir = $env:OPENSSH_LOG_DIR
+    $logFile = $env:OPENSSH_LOG_FILE
+
+    if (-not (Test-Path -LiteralPath $logDir)) {
+      New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    }
+    Add-Content -LiteralPath $logFile -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [$entryType] [EventID:$eventId] $message" -Encoding UTF8
+
+    if (-not [System.Diagnostics.EventLog]::SourceExists($sourceName)) {
+      New-EventLog -LogName $logName -Source $sourceName
+    }
+    Write-EventLog -LogName $logName -Source $sourceName -EventId $eventId -EntryType $entryType -Message $message
+  environment:
+    OPENSSH_EVENT_LOG_NAME: "{{ openssh_event_log_name }}"
+    OPENSSH_EVENT_SOURCE: "{{ openssh_event_source }}"
+    OPENSSH_EVENT_ID: "{{ _event_id | string }}"
+    OPENSSH_EVENT_TYPE: "{{ _event_type }}"
+    OPENSSH_EVENT_MESSAGE: "{{ _event_message }}"
+    OPENSSH_LOG_DIR: "{{ openssh_log_dir }}"
+    OPENSSH_LOG_FILE: "{{ openssh_log_file }}"
+  changed_when: false
+...

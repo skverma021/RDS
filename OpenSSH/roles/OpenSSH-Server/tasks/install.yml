@@ -1,0 +1,58 @@
+---
+- name: Install OpenSSH Server from the supplied offline source
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $name = 'OpenSSH.Server~~~~0.0.1.0'
+    $capability = Get-WindowsCapability -Online -Name $name -ErrorAction Stop
+    $installedNow = $false
+    $restartNeeded = $false
+
+    if ($capability.State -ne 'Installed') {
+      $source = $env:OPENSSH_FOD_SOURCE
+      if ([string]::IsNullOrWhiteSpace($source) -or -not (Test-Path -LiteralPath $source)) {
+        throw "Offline Features on Demand source '$source' does not exist on this server."
+      }
+
+      $install = Add-WindowsCapability -Online -Name $name -Source $source -LimitAccess -ErrorAction Stop
+      $installedNow = $true
+      $restartNeeded = [bool]$install.RestartNeeded
+    }
+
+    $finalState = (Get-WindowsCapability -Online -Name $name -ErrorAction Stop).State.ToString()
+    if ($finalState -ne 'Installed') {
+      throw "OpenSSH Server capability installation finished in state '$finalState'."
+    }
+
+    [ordered]@{
+      installed_now = $installedNow
+      restart_needed = $restartNeeded
+      capability_state = $finalState
+    } | ConvertTo-Json -Compress
+  environment:
+    OPENSSH_FOD_SOURCE: "{{ openssh_fod_source }}"
+  register: _openssh_install_raw
+  changed_when: (_openssh_install_raw.stdout | trim | from_json).installed_now | bool
+
+- name: Parse OpenSSH capability installation result
+  ansible.builtin.set_fact:
+    _openssh_install_result: "{{ _openssh_install_raw.stdout | trim | from_json }}"
+  become: false
+
+- name: Reboot if capability installation requires it and policy allows
+  ansible.windows.win_reboot:
+    msg: "Reboot initiated by OpenSSH Server automation (Job {{ _openssh_job_id }})."
+    reboot_timeout: "{{ openssh_reboot_timeout | int }}"
+  when:
+    - _openssh_install_result.restart_needed | bool
+    - openssh_auto_reboot | bool
+  register: _openssh_reboot
+
+- name: Record OpenSSH installation and reboot state
+  ansible.builtin.set_fact:
+    _openssh_reboot_done: "{{ (_openssh_reboot is defined) and (_openssh_reboot is changed) }}"
+    openssh_result: "{{ openssh_result | combine({
+      'reboot_required': _openssh_install_result.restart_needed | bool,
+      'reboot_performed': (_openssh_reboot is defined) and (_openssh_reboot is changed)
+    }) }}"
+  become: false
+...

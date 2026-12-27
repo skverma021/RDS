@@ -1,0 +1,9 @@
+[windows]
+win-server-01.example.com
+
+[windows:vars]
+ansible_connection=psrp
+ansible_port=5985
+ansible_psrp_auth=ntlm
+ansible_psrp_cert_validation=ignore
+...

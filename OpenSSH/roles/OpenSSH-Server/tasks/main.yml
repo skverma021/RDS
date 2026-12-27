@@ -1,0 +1,75 @@
+---
+- name: Initialize per-host OpenSSH tracking structure
+  ansible.builtin.set_fact:
+    _openssh_job_id: "{{ awx_job_id | default(tower_job_id | default('CLI')) }}"
+    openssh_result:
+      host: "{{ inventory_hostname }}"
+      os: Pending
+      status: IN_PROGRESS
+      changed: false
+      reboot_required: false
+      reboot_performed: false
+      event_id: N/A
+      event_type: Information
+      message: ""
+      job_id: "{{ awx_job_id | default(tower_job_id | default('CLI')) }}"
+  become: false
+
+- name: Execute OpenSSH checks, installation, service setup, and auditing
+  block:
+    - name: Run OpenSSH pre-flight checks
+      ansible.builtin.include_tasks: precheck.yml
+
+    - name: Install OpenSSH Server capability from local media when needed
+      ansible.builtin.include_tasks: install.yml
+
+    - name: Configure and verify OpenSSH service and firewall
+      ansible.builtin.include_tasks: configure.yml
+
+    - name: Record OpenSSH operation event
+      ansible.builtin.include_tasks: eventlog.yml
+      vars:
+        _event_id: "{{ openssh_result.event_id }}"
+        _event_type: "{{ openssh_result.event_type }}"
+        _event_message: >-
+          OpenSSH Server {{ openssh_result.status }} on {{ inventory_hostname }}.
+          Job ID: {{ _openssh_job_id }}.
+          OS: {{ openssh_result.os }}.
+          Changed: {{ openssh_result.changed }}.
+          Reboot Required: {{ openssh_result.reboot_required }}.
+          Reboot Performed: {{ openssh_result.reboot_performed }}.
+          Details: {{ openssh_result.message }}.
+
+  rescue:
+    - name: Capture OpenSSH operation failure details
+      ansible.builtin.set_fact:
+        _openssh_error_msg: >-
+          {{ ansible_failed_result.msg
+             | default(ansible_failed_result.stderr
+             | default(ansible_failed_result.stdout
+             | default('Unknown OpenSSH operation error'))) }}
+        _openssh_failed_task: "{{ ansible_failed_task.name | default('Unknown task') }}"
+      become: false
+
+    - name: Mark OpenSSH operation as failed
+      ansible.builtin.set_fact:
+        openssh_result: "{{ openssh_result | combine({
+          'status': 'FAILED',
+          'event_id': openssh_event_id_failure,
+          'event_type': 'Error',
+          'message': _openssh_failed_task ~ ' -> ' ~ (_openssh_error_msg | string | replace('\n', ' ') | truncate(400))
+        }) }}"
+      become: false
+
+    - name: Record OpenSSH failure event
+      ansible.builtin.include_tasks: eventlog.yml
+      vars:
+        _event_id: "{{ openssh_event_id_failure }}"
+        _event_type: Error
+        _event_message: >-
+          OpenSSH Server FAILED on {{ inventory_hostname }}.
+          Job ID: {{ _openssh_job_id }}.
+          OS: {{ openssh_result.os }}.
+          Failed Task: {{ _openssh_failed_task }}.
+          Error: {{ _openssh_error_msg }}.
+...

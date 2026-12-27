@@ -1,0 +1,98 @@
+---
+- name: Enable sshd automatic startup and inbound SSH firewall rule
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $changed = $false
+    $service = Get-Service -Name 'sshd' -ErrorAction Stop
+
+    $serviceConfig = Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'"
+    if ($serviceConfig.StartMode -ne 'Auto') {
+      Set-Service -Name 'sshd' -StartupType Automatic
+      $changed = $true
+    }
+    if ($service.Status -ne 'Running') {
+      Start-Service -Name 'sshd' -ErrorAction Stop
+      $changed = $true
+    }
+
+    $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+    if ($null -eq $rule) {
+      New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' `
+        -DisplayName 'OpenSSH Server (sshd)' `
+        -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+      $changed = $true
+    } elseif ($rule.Enabled -ne 'True') {
+      Set-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -Enabled True -ErrorAction Stop
+      $changed = $true
+    }
+
+    $portFilter = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+    if ($portFilter.Protocol -ne 'TCP' -or @($portFilter.LocalPort).Count -ne 1 -or @($portFilter.LocalPort)[0] -ne '22') {
+      Set-NetFirewallPortFilter -InputObject $portFilter -Protocol TCP -LocalPort 22 -ErrorAction Stop
+      $changed = $true
+    }
+
+    $service = Get-Service -Name 'sshd' -ErrorAction Stop
+    $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction Stop
+    $portFilter = Get-NetFirewallPortFilter -AssociatedNetFirewallRule $rule -ErrorAction Stop
+    $serviceConfig = Get-CimInstance -ClassName Win32_Service -Filter "Name='sshd'"
+    if ($service.Status -ne 'Running' -or $serviceConfig.StartMode -ne 'Auto' -or
+        $rule.Enabled -ne 'True' -or $portFilter.Protocol -ne 'TCP' -or
+        @($portFilter.LocalPort).Count -ne 1 -or @($portFilter.LocalPort)[0] -ne '22') {
+      throw 'OpenSSH service or inbound TCP 22 firewall rule did not reach the required state.'
+    }
+
+    [ordered]@{
+      changed = $changed
+      service_status = $service.Status.ToString()
+      service_start_mode = $serviceConfig.StartMode
+      firewall_rule_enabled = [bool]($rule.Enabled -eq 'True')
+      firewall_port = 22
+    } | ConvertTo-Json -Compress
+  register: _openssh_configure_raw
+  changed_when: (_openssh_configure_raw.stdout | trim | from_json).changed | bool
+
+- name: Parse OpenSSH service and firewall verification
+  ansible.builtin.set_fact:
+    _openssh_configure_result: "{{ _openssh_configure_raw.stdout | trim | from_json }}"
+  become: false
+
+- name: Set final per-host OpenSSH result
+  ansible.builtin.set_fact:
+    openssh_result: "{{ openssh_result | combine({
+      'changed': (_openssh_install_result.installed_now | bool) or (_openssh_configure_result.changed | bool),
+      'status': (
+        'SUCCESS_REBOOT_REQUIRED'
+        if (openssh_result.reboot_required | bool) and not (openssh_result.reboot_performed | bool)
+        else (
+          'ALREADY_COMPLIANT'
+          if not (_openssh_install_result.installed_now | bool) and not (_openssh_configure_result.changed | bool)
+          else 'SUCCESS'
+        )
+      ),
+      'event_id': (
+        openssh_event_id_reboot_pending
+        if (openssh_result.reboot_required | bool) and not (openssh_result.reboot_performed | bool)
+        else (
+          openssh_event_id_already_present
+          if not (_openssh_install_result.installed_now | bool) and not (_openssh_configure_result.changed | bool)
+          else openssh_event_id_success
+        )
+      ),
+      'event_type': (
+        'Warning'
+        if (openssh_result.reboot_required | bool) and not (openssh_result.reboot_performed | bool)
+        else 'Information'
+      ),
+      'message': (
+        'OpenSSH Server is enabled; reboot is required to complete capability installation.'
+        if (openssh_result.reboot_required | bool) and not (openssh_result.reboot_performed | bool)
+        else (
+          'OpenSSH Server was already installed and configured.'
+          if not (_openssh_install_result.installed_now | bool) and not (_openssh_configure_result.changed | bool)
+          else 'OpenSSH Server installed/enabled; sshd is running and TCP 22 is allowed by Windows Firewall.'
+        )
+      )
+    }) }}"
+  become: false
+...

@@ -1,0 +1,20 @@
+---
+# Path on the target server to matching Windows Server Features on Demand media.
+# This is only needed when OpenSSH Server is not already installed.
+openssh_fod_source: ''
+
+# Keep reboots change-controlled. If capability installation requests one,
+# report it unless this is explicitly enabled.
+openssh_auto_reboot: false
+openssh_reboot_timeout: 600
+
+# Windows Event Log and local file audit configuration.
+openssh_event_log_name: Application
+openssh_event_source: OpenSSH-Automation
+openssh_event_id_success: 7401
+openssh_event_id_already_present: 7402
+openssh_event_id_failure: 7403
+openssh_event_id_reboot_pending: 7404
+openssh_log_dir: 'C:\IPE\Logs'
+openssh_log_file: 'C:\IPE\Logs\OpenSSH_configuration.log'
+...
