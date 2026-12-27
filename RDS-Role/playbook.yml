@@ -1,0 +1,112 @@
+---
+- name: RDS-Configuration
+  hosts: "{{ target_hosts | default('all') }}"
+  strategy: linear
+  gather_facts: false
+  ignore_unreachable: true
+  serial: "{{ rds_batch_size | default('100%') }}"
+  become: true
+  become_method: runas
+  become_user: SYSTEM
+
+  pre_tasks:
+    - name: Set at_env from controller environment
+      ansible.builtin.set_fact:
+        at_env: "{{ lookup('env', 'at_env') | lower }}"
+      become: false
+
+    - name: Load PSRP connection variables (preferred)
+      when: psrp | default(true) | bool
+      ansible.builtin.include_vars: roles/vars/psrp.yml
+      become: false
+
+    - name: Load NTLM WinRM connection variables (fallback)
+      when: "'psrp' not in (ansible_connection | default(''))"
+      ansible.builtin.include_vars: roles/vars/ntlm.yml
+      become: false
+
+    - name: Verify host connectivity via win_ping
+      ansible.windows.win_ping:
+
+    - name: Ensure WinRM service is running
+      ansible.windows.win_service:
+        name: WinRM
+        start_mode: delayed
+        state: started
+
+  roles:
+    - role: RDS-Configuration
+
+  post_tasks:
+    - name: Aggregate RDS installation results across all targeted servers
+      ansible.builtin.set_fact:
+        rds_dashboard_map: "{{ rds_dashboard_map | default({}) | combine({
+          item: hostvars[item].rds_result | default({
+            'host': item,
+            'os': 'Unreachable',
+            'status': 'UNREACHABLE',
+            'changed': false,
+            'reboot_required': false,
+            'reboot_performed': false,
+            'features': [],
+            'event_id': 'N/A',
+            'event_type': 'Error',
+            'message': 'Host unreachable over PSRP/WinRM or failed pre-tasks',
+            'job_id': awx_job_id | default(tower_job_id | default('CLI'))
+          })
+        }) }}"
+      loop: "{{ ansible_play_hosts_all }}"
+      run_once: true
+      become: false
+
+    - name: Calculate dashboard summary counts
+      ansible.builtin.set_fact:
+        rds_dashboard_counts:
+          total: "{{ rds_dashboard_map | length }}"
+          success: "{{ rds_dashboard_map.values() | selectattr('status', 'equalto', 'SUCCESS') | list | length }}"
+          already_compliant: "{{ rds_dashboard_map.values() | selectattr('status', 'equalto', 'ALREADY_COMPLIANT') | list | length }}"
+          reboot_pending: "{{ rds_dashboard_map.values() | selectattr('status', 'equalto', 'SUCCESS_REBOOT_REQUIRED') | list | length }}"
+          failed: "{{ rds_dashboard_map.values() | selectattr('status', 'equalto', 'FAILED') | list | length }}"
+          unreachable: "{{ rds_dashboard_map.values() | selectattr('status', 'equalto', 'UNREACHABLE') | list | length }}"
+      run_once: true
+      become: false
+
+    - name: Display Consolidated RDS Role Installation Dashboard
+      ansible.builtin.debug:
+        msg: |-
+          ========================================================================================================
+          RDS ROLE INSTALLATION DASHBOARD  |  Job ID: {{ awx_job_id | default(tower_job_id | default('CLI')) }}
+          ========================================================================================================
+          TOTAL: {{ rds_dashboard_counts.total }} | SUCCESS: {{ rds_dashboard_counts.success }} | ALREADY_COMPLIANT: {{ rds_dashboard_counts.already_compliant }} | REBOOT_PENDING: {{ rds_dashboard_counts.reboot_pending }} | FAILED: {{ rds_dashboard_counts.failed }} | UNREACHABLE: {{ rds_dashboard_counts.unreachable }}
+          --------------------------------------------------------------------------------------------------------
+          {% for h, r in rds_dashboard_map.items() %}
+          Host      : {{ h }}
+            OS      : {{ r.os }}
+            Status  : {{ r.status }} (Event ID: {{ r.event_id }} | Source: {{ rds_event_source | default('RDS-Automation') }})
+            Features: {{ r.features | join(', ') if (r.features | length > 0) else 'N/A' }}
+            Reboot  : Required={{ r.reboot_required }} | Performed={{ r.reboot_performed }}
+            Details : {{ r.message }}
+          --------------------------------------------------------------------------------------------------------
+          {% endfor %}
+          ========================================================================================================
+      run_once: true
+      become: false
+
+    - name: Publish structured RDS results to AAP/AWX Job Template Artifacts
+      ansible.builtin.set_stats:
+        data:
+          rds_dashboard_summary: "{{ rds_dashboard_map }}"
+          rds_dashboard_counts: "{{ rds_dashboard_counts }}"
+        per_host: false
+        aggregate: true
+      run_once: true
+      become: false
+
+    - name: Fail play for hosts whose RDS installation failed (ensures accurate AAP/AWX status)
+      ansible.builtin.fail:
+        msg: "RDS installation failed on {{ inventory_hostname }} (Event ID {{ rds_result.event_id }}): {{ rds_result.message }}"
+      when:
+        - rds_result is defined
+        - rds_result.status == 'FAILED'
+      become: false
+...

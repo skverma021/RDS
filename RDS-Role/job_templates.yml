@@ -1,0 +1,97 @@
+---
+tower_job_templates:
+  # RDS Configuration QA-ENT
+  - name: RDS Configuration QA-ENT
+    playbook: playbook.yml
+    description: "Install and audit Windows Server RDS Role (Single or Multiple Servers) - QA-ENT"
+    extra_vars:
+      inventory_group: qaent
+      psrp: true
+      rds_windows_feature:
+        - RDS-RD-Server
+      rds_include_management_tools: true
+      rds_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_QA
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  # RDS Configuration AD-ENT
+  - name: RDS Configuration AD-ENT
+    playbook: playbook.yml
+    description: "Install and audit Windows Server RDS Role (Single or Multiple Servers) - AD-ENT"
+    extra_vars:
+      inventory_group: adent
+      psrp: true
+      rds_windows_feature:
+        - RDS-RD-Server
+      rds_include_management_tools: true
+      rds_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: pdafansible
+        type: Vault
+      - name: IMP_WINDOWS_ADM_AD_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC
+        type: ADENT
+
+  # RDS Configuration DEV ENT
+  - name: RDS Configuration DEV ENT
+    playbook: playbook.yml
+    description: "Install and audit Windows Server RDS Role (Single or Multiple Servers) - DEV ENT"
+    extra_vars:
+      inventory_group: devent
+      psrp: true
+      rds_windows_feature:
+        - RDS-RD-Server
+      rds_include_management_tools: true
+      rds_auto_reboot: false
+    job_type: run
+    ask_limit_on_launch: true
+    ask_inventory_on_launch: true
+    allow_simultaneous: true
+    ask_variables_on_launch: true
+    ask_verbosity_on_launch: true
+    ask_job_type_on_launch: true
+    permissions: public
+    timeout: 13800
+    forks: 100
+    inventory:
+      name: "IMP common inventory"
+    credentials:
+      - name: PDAFANSIBLE_AAP
+        type: Vault
+      - name: ctm_vault_udare
+        type: Vault
+      - name: IMP_WINDOWS_ADM_DEV_AAP
+        type: Machine
+      - name: IMP_ANSBL_SVC_DSAUTOEXEC_AAP
+        type: ADENT
+...

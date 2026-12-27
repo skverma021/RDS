@@ -1,0 +1,29 @@
+---
+# RDS feature(s) to install.
+# Accepts a YAML list, a single string (e.g. RDS-RD-Server), or a comma-separated string.
+rds_windows_feature:
+  - RDS-RD-Server
+
+# Include RSAT / management tools and optional sub-features
+rds_include_management_tools: true
+rds_include_sub_features: false
+
+# Reboot governance (default false to protect production change windows)
+rds_auto_reboot: false
+rds_reboot_timeout: 600
+
+# Set to true to proceed even if Windows already has a pending reboot before install
+rds_ignore_pending_reboot: false
+
+# Windows Event Log configuration (Application log)
+rds_event_log_name: "Application"
+rds_event_source: "RDS-Automation"
+rds_event_id_success: 7201          # Information: RDS feature(s) installed successfully
+rds_event_id_already_present: 7202  # Information: RDS feature(s) already installed (no change)
+rds_event_id_failure: 7203          # Error: Pre-check or installation failure
+rds_event_id_reboot_pending: 7204   # Warning: Installed successfully, reboot pending
+
+# Local file audit logging on target Windows server
+rds_log_dir: 'C:\IPE\Logs'
+rds_log_file: 'C:\IPE\Logs\RDS_configuration.log'
+...

@@ -1,0 +1,6 @@
+# Example inventory for standalone ansible-playbook CLI testing.
+# In AAP/AWX/Tower, select "IMP common inventory" and use Limit for single or multiple servers.
+
+[rds_servers]
+win-rds-01.example.com
+win-rds-02.example.com

@@ -1,0 +1,51 @@
+---
+- name: Write Windows Event ID {{ _event_id }} and append local audit log
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Continue'
+    $logName    = $env:RDS_EVENT_LOG_NAME
+    $sourceName = $env:RDS_EVENT_SOURCE
+    $eventId    = [int]$env:RDS_EVENT_ID
+    $entryType  = $env:RDS_EVENT_TYPE
+    $message    = $env:RDS_EVENT_MESSAGE
+    $logDir     = $env:RDS_LOG_DIR
+    $logFile    = $env:RDS_LOG_FILE
+
+    # 1. Local file audit log (C:\IPE\Logs\RDS_configuration.log)
+    try {
+      if (-not (Test-Path -Path $logDir)) {
+        New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+      }
+      $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+      $logLine = "[$timestamp] [$entryType] [EventID:$eventId] $message"
+      Add-Content -Path $logFile -Value $logLine -Encoding UTF8
+    } catch {
+      Write-Warning "Failed to write local log file: $_"
+    }
+
+    # 2. Windows Application Event Log
+    try {
+      if (-not [System.Diagnostics.EventLog]::SourceExists($sourceName)) {
+        New-EventLog -LogName $logName -Source $sourceName
+      }
+      Write-EventLog -LogName $logName `
+                     -Source $sourceName `
+                     -EventId $eventId `
+                     -EntryType $entryType `
+                     -Message $message
+      Write-Output "EVENT_LOG_WRITTEN:$eventId"
+    } catch {
+      Write-Warning "Failed to write Windows Event Log: $_"
+      Write-Output "EVENT_LOG_FAILED:$eventId"
+    }
+  environment:
+    RDS_EVENT_LOG_NAME: "{{ rds_event_log_name }}"
+    RDS_EVENT_SOURCE: "{{ rds_event_source }}"
+    RDS_EVENT_ID: "{{ _event_id | string }}"
+    RDS_EVENT_TYPE: "{{ _event_type }}"
+    RDS_EVENT_MESSAGE: "{{ _event_message }}"
+    RDS_LOG_DIR: "{{ rds_log_dir }}"
+    RDS_LOG_FILE: "{{ rds_log_file }}"
+  register: rds_eventlog_write
+  changed_when: false
+  ignore_errors: true
+...

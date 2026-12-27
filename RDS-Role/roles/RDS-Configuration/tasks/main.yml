@@ -1,0 +1,90 @@
+---
+- name: Normalize requested RDS feature list
+  ansible.builtin.set_fact:
+    _rds_feature_list: >-
+      {{ rds_windows_feature
+         if (rds_windows_feature is iterable and rds_windows_feature is not string)
+         else (rds_windows_feature.split(',') | map('trim') | reject('equalto', '') | list) }}
+    _rds_job_id: "{{ awx_job_id | default(tower_job_id | default('CLI')) }}"
+  become: false
+
+- name: Validate that at least one RDS feature is specified
+  ansible.builtin.assert:
+    that:
+      - (_rds_feature_list | length) > 0
+    fail_msg: "rds_windows_feature cannot be empty."
+  become: false
+
+- name: Initialize per-host RDS tracking structure
+  ansible.builtin.set_fact:
+    rds_result:
+      host: "{{ inventory_hostname }}"
+      os: "Pending"
+      status: "IN_PROGRESS"
+      changed: false
+      reboot_required: false
+      reboot_performed: false
+      features: "{{ _rds_feature_list }}"
+      event_id: "N/A"
+      event_type: "Information"
+      message: ""
+      job_id: "{{ _rds_job_id }}"
+  become: false
+
+- name: Execute RDS pre-checks, installation, verification, and Event ID auditing
+  block:
+    - name: Run pre-flight checks
+      ansible.builtin.include_tasks: precheck.yml
+
+    - name: Install and verify RDS feature(s)
+      ansible.builtin.include_tasks: install.yml
+
+    - name: Record Success / Already Compliant / Reboot Pending Event ID
+      ansible.builtin.include_tasks: eventlog.yml
+      vars:
+        _event_id: "{{ rds_result.event_id }}"
+        _event_type: "{{ rds_result.event_type }}"
+        _event_message: >-
+          RDS Role Automation {{ rds_result.status }} on {{ inventory_hostname }}.
+          Job ID: {{ _rds_job_id }}.
+          OS: {{ rds_result.os }}.
+          Features: {{ _rds_feature_list | join(', ') }}.
+          Changed: {{ rds_result.changed }}.
+          Reboot Required: {{ rds_result.reboot_required }}.
+          Reboot Performed: {{ rds_result.reboot_performed }}.
+          Details: {{ rds_result.message }}.
+
+  rescue:
+    - name: Capture failure details
+      ansible.builtin.set_fact:
+        _rds_error_msg: >-
+          {{ ansible_failed_result.msg
+             | default(ansible_failed_result.stderr
+             | default(ansible_failed_result.stdout
+             | default('Unknown RDS installation error'))) }}
+        _rds_failed_task: "{{ ansible_failed_task.name | default('Unknown task') }}"
+      become: false
+
+    - name: Update per-host tracking structure to FAILED
+      ansible.builtin.set_fact:
+        rds_result: "{{ rds_result | combine({
+          'status': 'FAILED',
+          'event_id': rds_event_id_failure,
+          'event_type': 'Error',
+          'message': _rds_failed_task ~ ' -> ' ~ (_rds_error_msg | string | replace('\n', ' ') | truncate(240))
+        }) }}"
+      become: false
+
+    - name: Record Failure Event ID to Windows Event Viewer
+      ansible.builtin.include_tasks: eventlog.yml
+      vars:
+        _event_id: "{{ rds_event_id_failure }}"
+        _event_type: "Error"
+        _event_message: >-
+          RDS Role Automation FAILED on {{ inventory_hostname }}.
+          Job ID: {{ _rds_job_id }}.
+          OS: {{ rds_result.os }}.
+          Failed Task: {{ _rds_failed_task }}.
+          Features: {{ _rds_feature_list | join(', ') }}.
+          Error: {{ _rds_error_msg }}
+...
